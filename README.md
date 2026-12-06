@@ -50,15 +50,20 @@ PYTHONPATH=src python3 -m auto_oe_rewriter.cli demo
 
 # 全角/表情偏移校验 + OOD 未知车型拒识 + 空命中指标兜底 + 极端分值钳位
 PYTHONPATH=src python3 -m auto_oe_rewriter.cli degraded
+
+# 召回公告撤号 -> 逐料号停用依据 + 同族合规件建议 + 同工单重试去重
+PYTHONPATH=src python3 -m auto_oe_rewriter.cli discontinuation
 ```
 
 ### 3. CLI 单步发布、改写与台账审计
 
 ```bash
 PYTHONPATH=src python3 -m auto_oe_rewriter.cli --db ./data/oe.sqlite3 publish --file sample_data/oe_lexicon_v1_baseline.json
-PYTHONPATH=src python3 -m auto_oe_rewriter.cli --db ./data/oe.sqlite3 rewrite --query "大众 帕萨特 2019款 EA888 06H-115-561B 机油滤芯" --as-of 2026-04-15T00:00:00Z
+PYTHONPATH=src python3 -m auto_oe_rewriter.cli --db ./data/oe.sqlite3 rewrite --query "大众 帕萨特 2019款 EA888 06H-115-561B 机油滤芯" --as-of 2026-04-15T00:00:00Z --work-order-id WO-2026-0612-001
 PYTHONPATH=src python3 -m auto_oe_rewriter.cli --db ./data/oe.sqlite3 inspect --export-json ./data/audit_export.json
 ```
+
+带 `--work-order-id` 的改写会把停用依据与合规件建议一并落盘；同一工单重试只回放既有建议与回执，不新增第二份。词汇包可通过 `discontinuations` 字段声明官方公告撤号（`oe_code`、`notice_id`、`scope_oe_codes`、`replacement_oe_codes` 等），示例见 `sample_data/oe_lexicon_discontinuation_notice.json`。
 
 ### 4. 启动 HTTP 服务或 Docker Compose
 
@@ -75,6 +80,7 @@ docker compose up --build
 - `GET /api/epochs`：查询词典版本与状态流转记录
 - `POST /api/epochs/publish`：发布并校验词典生效窗（重叠返回 `409 Conflict`）
 - `POST /api/epochs/rollback`：回滚灰度版本并清理过期改写缓存
-- `POST /api/rewrite`：执行全链路查询改写并写入改写台账
+- `POST /api/rewrite`：执行全链路查询改写并写入改写台账（可传 `work_order_id` 触发重试去重，响应含 `compliance_suggestion`）
+- `GET /api/suggestions`：按 `query_id`/`brand_scope`/`channel`/`epoch_id` 列出停用件合规建议单
 - `GET /api/journal`：回放改写台账与健康度统计
 - `POST /api/journal/reconcile`：对比基线与灰度版本的改写差异与召回变化

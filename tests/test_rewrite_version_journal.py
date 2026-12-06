@@ -196,6 +196,96 @@ class TestRewriteVersionJournal(unittest.TestCase):
         self.assertIn("rewrite_journal", overview["table_counts"])
         self.assertIsNone(self.journal.get_receipt("RCP-NONEXISTENT"))
 
+    def test_receipt_persists_work_order_and_advice_context(self) -> None:
+        compiled = _fake_compiled(
+            query_id="Q-ADV",
+            epoch_id="EP-ADV",
+            epoch_fp="fp-adv",
+            canonical_oes=("06J115403Q",),
+        )
+        receipt = self.journal.record(
+            raw_query="大众 帕萨特 06H-115-561B",
+            compiled=compiled,
+            work_order_id="WO-1",
+            idempotency_key="key-1",
+            stopped_parts=(
+                {"oe_code": "06H115561B", "notice_id": "VW-ANN-2026-014"},
+            ),
+            suggestions=({"oe_code": "06J115403Q", "basis_kind": "FITMENT_RULE_ALLOW"},),
+            declined=({"oe_code": "06J115403C", "reason_code": "FITMENT_ONLY_VIA_STOPPED_PART"},),
+        )
+        replay = self.journal.replay(query_id="Q-ADV")
+        self.assertEqual(len(replay), 1)
+        self.assertEqual(replay[0]["work_order_id"], "WO-1")
+        self.assertEqual(replay[0]["stopped_oe_list"], ["06H115561B"])
+        self.assertEqual(replay[0]["suggestion_oe_list"], ["06J115403Q"])
+        self.assertEqual(
+            replay[0]["stopped_basis_list"][0]["notice_id"], "VW-ANN-2026-014"
+        )
+
+    def test_duplicate_idempotency_key_reuses_receipt_row(self) -> None:
+        compiled = _fake_compiled(
+            query_id="Q-IDEM",
+            epoch_id="EP-IDEM",
+            epoch_fp="fp-idem",
+            canonical_oes=("06J115403Q",),
+        )
+        first = self.journal.record(
+            raw_query="q",
+            compiled=compiled,
+            work_order_id="WO-IDEM",
+            idempotency_key="idem-1",
+        )
+        second = self.journal.record(
+            raw_query="q",
+            compiled=compiled,
+            work_order_id="WO-IDEM",
+            idempotency_key="idem-1",
+        )
+        self.assertEqual(first.receipt_id, second.receipt_id)
+        self.assertEqual(len(self.journal.replay(query_id="Q-IDEM")), 1)
+
+    def test_legacy_database_schema_is_migrated_in_place(self) -> None:
+        import sqlite3
+
+        legacy_path = Path(self._tmpdir.name) / "legacy.sqlite3"
+        conn = sqlite3.connect(str(legacy_path))
+        conn.execute(
+            """
+            CREATE TABLE rewrite_journal (
+                receipt_id TEXT PRIMARY KEY,
+                query_id TEXT NOT NULL,
+                raw_query TEXT NOT NULL,
+                normalized_query TEXT NOT NULL,
+                brand_scope TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                epoch_id TEXT NOT NULL,
+                epoch_fingerprint TEXT NOT NULL,
+                policy_digest TEXT NOT NULL,
+                decision_status TEXT NOT NULL,
+                canonical_oe_list_json TEXT NOT NULL,
+                cache_hit INTEGER NOT NULL DEFAULT 0,
+                degraded_empty_hit INTEGER NOT NULL DEFAULT 0,
+                metrics_json TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+        upgraded = OeLedgerDB(LedgerConfig(db_path=str(legacy_path)))
+        try:
+            columns = {
+                row[1]
+                for row in upgraded._open_connection().execute("PRAGMA table_info(rewrite_journal)")
+            }
+            self.assertIn("work_order_id", columns)
+            self.assertIn("stopped_basis_list_json", columns)
+            self.assertEqual(upgraded.table_counts()["discontinuity_suggestions"], 0)
+        finally:
+            upgraded.close()
+
 
 if __name__ == "__main__":
     unittest.main()

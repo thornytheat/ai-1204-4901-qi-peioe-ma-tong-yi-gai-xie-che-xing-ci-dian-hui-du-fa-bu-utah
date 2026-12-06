@@ -493,6 +493,7 @@ class DictEpochGateEngine:
             oe_nodes=tuple(matched.payload.get("oe_nodes") or ()),
             alias_edges=tuple(matched.payload.get("alias_edges") or ()),
             fitment_rules=tuple(matched.payload.get("fitment_rules") or ()),
+            discontinuations=tuple(matched.payload.get("discontinuations") or ()),
         )
 
     def list_epochs(self, brand_scope: str | None = None, channel: str | None = None) -> list[LexiconEpochRecord]:

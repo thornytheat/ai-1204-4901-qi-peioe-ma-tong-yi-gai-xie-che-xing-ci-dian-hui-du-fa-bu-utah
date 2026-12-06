@@ -155,6 +155,7 @@ class FitmentDecision:
     calibrated_confidence: float
     ood_score: float
     abstain_reason: str | None
+    discontinued_oe_codes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -163,6 +164,7 @@ class FitmentDecision:
             "epoch_fingerprint": self.epoch_fingerprint,
             "allowed_candidates": [c.to_dict() for c in self.allowed_candidates],
             "denied_oe_codes": list(self.denied_oe_codes),
+            "discontinued_oe_codes": list(self.discontinued_oe_codes),
             "conflicts": [c.to_dict() for c in self.conflicts],
             "raw_confidence": self.raw_confidence,
             "calibrated_confidence": self.calibrated_confidence,

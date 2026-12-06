@@ -165,6 +165,78 @@ class TestRecallQueryCompiler(unittest.TestCase):
         self.assertEqual(tree.must_not_clauses[0].term, "06H115561")
         self.assertEqual(tree.must_not_clauses[0].clause_type, "MUST_NOT")
 
+    def test_trap57_withdrawn_codes_are_blocked_like_denied_codes(self) -> None:
+        """TRAP-57: announced-withdrawn parts must not resurface through a sibling alias."""
+        snap = _snapshot("EP-STOP", "fp-stop")
+        decision = FitmentDecision(
+            status=QualifierStatus.QUALIFIED,
+            epoch_id="EP-STOP",
+            epoch_fingerprint="fp-stop",
+            allowed_candidates=(),
+            denied_oe_codes=(),
+            conflicts=(),
+            raw_confidence=0.9,
+            calibrated_confidence=0.8,
+            ood_score=0.0,
+            abstain_reason=None,
+            discontinued_oe_codes=("06H115561", "06H115561B"),
+        )
+        tree = self.compiler.compile_tree(
+            query_id="Q-STOP",
+            normalized_query="大众 帕萨特 EA888 OIL_FILTER",
+            snapshot=snap,
+            decision=decision,
+            plan=_plan("EP-STOP", "fp-stop", "06J115403Q"),
+        )
+        self.assertEqual(
+            [clause.term for clause in tree.must_not_clauses],
+            ["06H115561", "06H115561B"],
+        )
+
+    def test_trap58_weight_update_invalidates_previous_ranking(self) -> None:
+        """TRAP-58: re-querying with changed extra weights must not serve the old ranking."""
+        snap = _snapshot("EP-WEIGHT", "fp-weight")
+        first = self.compiler.compile_tree(
+            query_id="Q-WEIGHT",
+            normalized_query="奥迪 A6L OIL_FILTER",
+            snapshot=snap,
+            decision=_decision("EP-WEIGHT", "fp-weight"),
+            plan=_plan("EP-WEIGHT", "fp-weight", "06J115403Q"),
+            extra_raw_logits=[5.0, 1.0],
+        )
+        updated = self.compiler.compile_tree(
+            query_id="Q-WEIGHT",
+            normalized_query="奥迪 A6L OIL_FILTER",
+            snapshot=snap,
+            decision=_decision("EP-WEIGHT", "fp-weight"),
+            plan=_plan("EP-WEIGHT", "fp-weight", "06J115403Q"),
+            extra_raw_logits=[0.5, 1.0],
+        )
+        repeated = self.compiler.compile_tree(
+            query_id="Q-WEIGHT",
+            normalized_query="奥迪 A6L OIL_FILTER",
+            snapshot=snap,
+            decision=_decision("EP-WEIGHT", "fp-weight"),
+            plan=_plan("EP-WEIGHT", "fp-weight", "06J115403Q"),
+            extra_raw_logits=[0.5, 1.0],
+        )
+        self.assertFalse(first.cache.cache_hit)
+        self.assertFalse(updated.cache.cache_hit)
+        self.assertTrue(repeated.cache.cache_hit)
+        self.assertNotEqual(
+            [clause.boost for clause in first.should_clauses][:2],
+            [clause.boost for clause in updated.should_clauses][:2],
+        )
+        # A request without extra weights is its own cache identity as well.
+        plain = self.compiler.compile_tree(
+            query_id="Q-WEIGHT",
+            normalized_query="奥迪 A6L OIL_FILTER",
+            snapshot=snap,
+            decision=_decision("EP-WEIGHT", "fp-weight"),
+            plan=_plan("EP-WEIGHT", "fp-weight", "06J115403Q"),
+        )
+        self.assertFalse(plain.cache.cache_hit)
+
     def test_positive_hit_metrics_computation(self) -> None:
         snap = self.compiler.evaluate_metrics(
             ["06J115403Q", "06H115561B", "06L999888Z"],

@@ -139,6 +139,36 @@ class TestDictEpochGate(unittest.TestCase):
         finally:
             reopened_db.close()
 
+    def test_discontinuation_notice_round_trips_through_snapshot(self) -> None:
+        payload = _epoch_payload("EP-NOTICE", "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
+        payload["discontinuations"] = [
+            {
+                "oe_code": "06H115561",
+                "notice_id": "VW-ANN-2026-014",
+                "source": "VW ETKA Bulletin",
+                "announced_at": "2026-02-20",
+                "reason": "seal batch recall",
+                "scope_oe_codes": ["06H115561", "06H115561B"],
+                "replacement_oe_codes": ["06J115403Q"],
+            }
+        ]
+        record = self.gate.publish_from_dict(payload)
+        self.assertEqual(record.to_summary_dict()["discontinued_oe_count"], 1)
+        snapshot = self.gate.get_active_snapshot("VAG", as_of="2026-04-01T00:00:00Z")
+        self.assertEqual(snapshot.withdrawn_oe_codes(), ("06H115561", "06H115561B"))
+        notice = snapshot.notice_for("06H115561B")
+        self.assertIsNotNone(notice)
+        assert notice is not None
+        self.assertEqual(notice["notice_id"], "VW-ANN-2026-014")
+
+    def test_epoch_without_notices_keeps_legacy_fingerprint_shape(self) -> None:
+        payload = _epoch_payload("EP-PLAIN", "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
+        record = self.gate.publish_from_dict(payload)
+        self.assertEqual(record.to_summary_dict()["discontinued_oe_count"], 0)
+        self.assertNotIn("discontinuations", record.payload)
+        snapshot = self.gate.get_active_snapshot("VAG", as_of="2026-04-01T00:00:00Z")
+        self.assertEqual(snapshot.withdrawn_oe_codes(), ())
+
 
 if __name__ == "__main__":
     unittest.main()

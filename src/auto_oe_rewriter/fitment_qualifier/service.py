@@ -40,12 +40,14 @@ class FitmentQualifierService:
     ) -> FitmentDecision:
         """Qualify parsed vehicle query against rules in the active lexicon snapshot."""
         rules = tuple(FitmentRuleSpec.from_dict(item) for item in snapshot.fitment_rules)
+        discontinued = snapshot.withdrawn_oe_codes()
         return self._engine.qualify(
             parsed=parsed,
             rules=rules,
             alias_results=tuple(alias_results),
             epoch_id=snapshot.epoch_id,
             epoch_fingerprint=snapshot.epoch_fingerprint,
+            discontinued_oe_codes=discontinued,
         )
 
     def evaluate_custom_rules(
@@ -56,6 +58,7 @@ class FitmentQualifierService:
         alias_results: tuple[AliasResolutionResult, ...] | list[AliasResolutionResult],
         epoch_id: str,
         epoch_fingerprint: str,
+        discontinued_oe_codes: tuple[str, ...] | list[str] = (),
     ) -> FitmentDecision:
         """Qualify against an explicit list of FitmentRuleSpec objects."""
         return self._engine.qualify(
@@ -64,6 +67,7 @@ class FitmentQualifierService:
             alias_results=tuple(alias_results),
             epoch_id=epoch_id,
             epoch_fingerprint=epoch_fingerprint,
+            discontinued_oe_codes=tuple(discontinued_oe_codes),
         )
 
     def summarize_decision(self, decision: FitmentDecision) -> dict[str, Any]:
@@ -75,6 +79,7 @@ class FitmentQualifierService:
             "epoch_fingerprint": decision.epoch_fingerprint,
             "allowed_count": len(decision.allowed_candidates),
             "denied_count": len(decision.denied_oe_codes),
+            "discontinued_count": len(decision.discontinued_oe_codes),
             "conflict_count": len(decision.conflicts),
             "raw_confidence": decision.raw_confidence,
             "calibrated_confidence": decision.calibrated_confidence,

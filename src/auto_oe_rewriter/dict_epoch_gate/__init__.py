@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from auto_oe_rewriter.dict_epoch_gate.contracts import (
     ActiveLexiconSnapshot,
+    DiscontinuationNotice,
     EpochOverlapError,
     EpochStatus,
     EpochTransitionRecord,
@@ -17,6 +18,7 @@ from auto_oe_rewriter.dict_epoch_gate.service import DictEpochGateService
 __all__ = [
     "ActiveLexiconSnapshot",
     "DictEpochGateService",
+    "DiscontinuationNotice",
     "EpochOverlapError",
     "EpochStatus",
     "EpochTransitionRecord",

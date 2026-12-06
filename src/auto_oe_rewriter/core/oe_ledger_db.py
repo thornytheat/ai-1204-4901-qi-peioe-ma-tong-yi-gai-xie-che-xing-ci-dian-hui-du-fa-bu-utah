@@ -115,7 +115,13 @@ class OeLedgerDB:
         degraded_empty_hit INTEGER NOT NULL DEFAULT 0,
         metrics_json TEXT NOT NULL,
         receipt_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        work_order_id TEXT,
+        idempotency_key TEXT,
+        stopped_oe_list_json TEXT NOT NULL DEFAULT '[]',
+        stopped_basis_list_json TEXT NOT NULL DEFAULT '[]',
+        suggestion_oe_list_json TEXT NOT NULL DEFAULT '[]',
+        suggestion_declined_list_json TEXT NOT NULL DEFAULT '[]'
     );
 
     CREATE INDEX IF NOT EXISTS idx_rewrite_journal_epoch
@@ -123,6 +129,29 @@ class OeLedgerDB:
 
     CREATE INDEX IF NOT EXISTS idx_rewrite_journal_query
         ON rewrite_journal (query_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS discontinuity_suggestions (
+        suggestion_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        work_order_id TEXT,
+        query_id TEXT NOT NULL,
+        normalized_query TEXT NOT NULL,
+        brand_scope TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        epoch_id TEXT NOT NULL,
+        epoch_fingerprint TEXT NOT NULL,
+        policy_digest TEXT NOT NULL,
+        decision_status TEXT NOT NULL,
+        status TEXT NOT NULL,
+        stopped_parts_json TEXT NOT NULL,
+        suggestions_json TEXT NOT NULL,
+        declined_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_discontinuity_suggestions_query
+        ON discontinuity_suggestions (query_id, created_at);
     """
 
     def __init__(self, config: LedgerConfig | str | Path) -> None:
@@ -165,6 +194,7 @@ class OeLedgerDB:
         finally:
             if not self._is_memory:
                 conn.close()
+        self.migrate_legacy_schema()
 
     @contextmanager
     def transaction(self, immediate: bool = False) -> Iterator[sqlite3.Connection]:
@@ -195,6 +225,35 @@ class OeLedgerDB:
             if not self._is_memory:
                 conn.close()
 
+    def migrate_legacy_schema(self) -> None:
+        """Add columns introduced after the initial schema to pre-existing databases."""
+        upgrades = {
+            "rewrite_journal": (
+                ("work_order_id", "TEXT"),
+                ("idempotency_key", "TEXT"),
+                ("stopped_oe_list_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("stopped_basis_list_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("suggestion_oe_list_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("suggestion_declined_list_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ),
+        }
+        with self.transaction(immediate=True) as conn:
+            for table, columns in upgrades.items():
+                existing = {
+                    str(row["name"])
+                    for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                for name, decl in columns:
+                    if name not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_rewrite_journal_idempotency
+                    ON rewrite_journal (idempotency_key)
+                    WHERE idempotency_key IS NOT NULL
+                """
+            )
+
     def journal_mode(self) -> str:
         """Return active SQLite journal_mode pragma."""
         with self.readonly() as conn:
@@ -203,7 +262,7 @@ class OeLedgerDB:
 
     def table_counts(self) -> dict[str, int]:
         """Return row counts for core persisted tables."""
-        tables = ("lexicon_epochs", "epoch_transitions", "rewrite_journal")
+        tables = ("lexicon_epochs", "epoch_transitions", "rewrite_journal", "discontinuity_suggestions")
         counts: dict[str, int] = {}
         with self.readonly() as conn:
             for table in tables:

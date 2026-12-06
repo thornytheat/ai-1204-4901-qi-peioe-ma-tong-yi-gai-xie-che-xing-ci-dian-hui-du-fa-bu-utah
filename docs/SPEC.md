@@ -30,17 +30,20 @@
 | --- | --- | --- |
 | `lexicon_epochs` | 词典版本主表 | `epoch_id` (PK), `brand_scope`, `channel`, `effective_from`, `effective_to`, `rollout_percent`, `status`, `epoch_fingerprint`, `payload_json` |
 | `epoch_transitions` | 版本生命周期审计流水 | `transition_id` (PK), `epoch_id`, `action` (`PUBLISH`/`PROMOTE`/`ROLLBACK`/`RESTORE`), `from_status`, `to_status`, `previous_fingerprint`, `new_fingerprint` |
-| `rewrite_journal` | 改写回执与召回指标台账 | `receipt_id` (PK), `query_id`, `normalized_query`, `epoch_id`, `epoch_fingerprint`, `policy_digest`, `decision_status`, `canonical_oe_list_json`, `cache_hit`, `degraded_empty_hit`, `metrics_json` |
+| `rewrite_journal` | 改写回执与召回指标台账 | `receipt_id` (PK), `query_id`, `normalized_query`, `epoch_id`, `epoch_fingerprint`, `policy_digest`, `decision_status`, `canonical_oe_list_json`, `cache_hit`, `degraded_empty_hit`, `metrics_json`, `work_order_id`, `idempotency_key` (唯一), `stopped_oe_list_json`, `stopped_basis_list_json`, `suggestion_oe_list_json`, `suggestion_declined_list_json` |
+| `discontinuity_suggestions` | 停用件合规建议单 | `suggestion_id` (PK), `idempotency_key` (唯一), `work_order_id`, `query_id`, `brand_scope`, `channel`, `epoch_id`, `epoch_fingerprint`, `decision_status`, `status`, `stopped_parts_json`, `suggestions_json`, `declined_json`, `payload_json` |
 
 ## 3. 核心契约对象
 
 - `ParsedVehicleQuery`（M1）：保留 `raw_query`、`normalized_query`、每条 `LexToken(kind, normalized, raw_surface, raw_start, raw_end)` 及 `offsets_verified` 审计标志。
 - `ActiveLexiconSnapshot`（M3）：包含 `epoch_id`、`epoch_fingerprint`、半开生效窗 `[effective_from, effective_to)` 及规范化节点/边/规则元组。
 - `AliasResolutionResult`（M2）：包含 `queried_oe`、`canonical_oe`、`cluster_id`、`synonyms`、`hop_distance` 与绑定的 `epoch_fingerprint`。
-- `FitmentDecision`（M4）：包含 `status`（`QUALIFIED` / `ABSTAIN_OOD` / `ABSTAIN_EMPTY` / `DENIED_BY_RULE`）、`allowed_candidates`、`denied_oe_codes`、`conflicts`、`raw_confidence`、`calibrated_confidence`、`ood_score`。
+- `FitmentDecision`（M4）：包含 `status`（`QUALIFIED` / `ABSTAIN_OOD` / `ABSTAIN_EMPTY` / `DENIED_BY_RULE`）、`allowed_candidates`、`denied_oe_codes`、`discontinued_oe_codes`、`conflicts`、`raw_confidence`、`calibrated_confidence`、`ood_score`。
 - `BeamPlanResult`（M5）：包含按长度归一化分值排序的 `BeamCandidate` 列表、`blocked_repetitions`、`pruned_hypotheses`。
 - `CompiledRewriteTree`（M6）：包含 `should_clauses`、`must_not_clauses`、`filter_tags`、`RecallMetricSnapshot`、`CacheTelemetry` 与 `extreme_logits_clamped`。
 - `EpochReconciliationReport`（M7）：汇总基线与灰度版本在共享 `query_id` 上的 OE 变更数、平均召回差值及逐条差异清单。
+- `DiscontinuationNotice`（M3 载荷）：`oe_code`、`notice_id`、`source`、`announced_at`、`effective_from`、`reason`、`replacement_oe_codes`、`scope_oe_codes`。停用范围只由 `oe_code` 及显式 `scope_oe_codes` 决定，绝不按等价类整族推断。
+- `ComplianceSuggestion`（M7）：`stopped_parts`（逐料号的 `StoppedPartBasis` 停用依据）、`suggestions`（带独立放行依据的 `SuggestionCandidate`）、`declined`（被排除同族件及 `reason_code`）、`idempotency_key`、`status`（`SUGGESTED` / `NO_COMPLIANT_REPLACEMENT` / `NO_STOPPED_PART`）。
 
 ## 4. 策略配置（`configs/oe_rewrite_policy.json`）
 
@@ -56,6 +59,7 @@
 - `GET /api/epochs?brand_scope=&channel=` → `200 OK`：列出版本、流转流水与缓存统计。
 - `POST /api/epochs/publish` → `201 Created`（窗口重叠返回 `409 Conflict` 并附冲突区间明细；字段非法返回 `400 Bad Request`）。
 - `POST /api/epochs/rollback` → `200 OK`：回滚指定版本并驱逐对应指纹的编译缓存。
-- `POST /api/rewrite` → `200 OK`：执行 M1..M7 全链路改写并落盘回执。
+- `POST /api/rewrite` → `200 OK`：执行 M1..M7 全链路改写并落盘回执；请求可带 `work_order_id`（同一工单重试去重），响应额外返回 `compliance_suggestion` 与 `suggestion_reused`。
+- `GET /api/suggestions?query_id=&brand_scope=&channel=&epoch_id=&limit=` → `200 OK`：列出停用件合规建议单。
 - `GET /api/journal?epoch_id=&query_id=&limit=` → `200 OK`：回放台账与健康度统计。
 - `POST /api/journal/reconcile` → `200 OK`：返回基线与灰度版本的逐条对账报告。

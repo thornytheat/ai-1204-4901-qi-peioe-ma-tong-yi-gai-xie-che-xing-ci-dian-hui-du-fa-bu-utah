@@ -223,6 +223,12 @@ class OeEquivalenceEngine:
                     queue.append((nxt, dist + 1))
         return -1
 
+    def hop_distance_between(self, start_oe: str, target_oe: str) -> int:
+        """Shortest undirected alias-path length between two OE codes (-1 when unreachable)."""
+        start = start_oe.strip().upper().replace("-", "")
+        target = target_oe.strip().upper().replace("-", "")
+        return self._shortest_hop_distance(start, target)
+
     def resolve_oe(self, raw_oe_code: str) -> AliasResolutionResult:
         """Resolve any OE code to its deterministic canonical OE representative and sibling aliases."""
         normalized = raw_oe_code.strip().upper().replace("-", "")

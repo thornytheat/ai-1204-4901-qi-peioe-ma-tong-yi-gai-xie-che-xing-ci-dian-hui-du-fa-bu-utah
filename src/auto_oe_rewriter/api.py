@@ -20,7 +20,8 @@ ROUTE_SPECS: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/api/epochs", "summary": "List lexicon epochs and transitions"},
     {"method": "POST", "path": "/api/epochs/publish", "summary": "Publish/activate a lexicon epoch with overlap guard"},
     {"method": "POST", "path": "/api/epochs/rollback", "summary": "Roll back a canary epoch and evict stale cache"},
-    {"method": "POST", "path": "/api/rewrite", "summary": "Compile OE query rewrite tree and persist journal receipt"},
+    {"method": "POST", "path": "/api/rewrite", "summary": "Compile OE query rewrite tree, persist journal receipt, and advise replacements"},
+    {"method": "GET", "path": "/api/suggestions", "summary": "List discontinuation compliance suggestions"},
     {"method": "GET", "path": "/api/journal", "summary": "Replay persisted rewrite receipts and health summary"},
     {"method": "POST", "path": "/api/journal/reconcile", "summary": "Reconcile baseline vs canary epoch receipts"},
 )
@@ -115,6 +116,7 @@ class OeRewriterApp:
             as_of = body.get("as_of")
             relevant = body.get("relevant_oe_codes") or ()
             extra_logits = body.get("extra_raw_logits")
+            work_order_id = body.get("work_order_id")
             try:
                 res = self.runtime.rewrite_query(
                     query_id=query_id,
@@ -124,10 +126,31 @@ class OeRewriterApp:
                     as_of=(str(as_of) if as_of else None),
                     relevant_oe_codes=relevant,
                     extra_raw_logits=extra_logits,
+                    work_order_id=(str(work_order_id).strip() if work_order_id else None),
                 )
                 return int(HTTPStatus.OK), {"ok": True, **res}
             except EpochValidationError as exc:
                 return int(HTTPStatus.NOT_FOUND), {"ok": False, "error": str(exc)}
+
+        if verb == "GET" and path == "/api/suggestions":
+            query_id = query_params.get("query_id", [None])[0]
+            brand_scope = query_params.get("brand_scope", [None])[0]
+            channel = query_params.get("channel", [None])[0]
+            epoch_id = query_params.get("epoch_id", [None])[0]
+            limit_raw = query_params.get("limit", ["50"])[0]
+            try:
+                limit = max(1, min(500, int(limit_raw)))
+            except ValueError:
+                limit = 50
+            return int(HTTPStatus.OK), {
+                "suggestions": self.runtime.journal.list_suggestions(
+                    query_id=query_id,
+                    brand_scope=brand_scope,
+                    channel=channel,
+                    epoch_id=epoch_id,
+                    limit=limit,
+                )
+            }
 
         if verb == "GET" and path == "/api/journal":
             epoch_id = query_params.get("epoch_id", [None])[0]

@@ -21,7 +21,12 @@ from auto_oe_rewriter.fitment_qualifier import FitmentQualifierService
 from auto_oe_rewriter.oe_alias_graph import OeAliasGraphService
 from auto_oe_rewriter.part_beam_planner import PartBeamPlannerService
 from auto_oe_rewriter.recall_query_compiler import RecallQueryCompilerService
-from auto_oe_rewriter.rewrite_version_journal import RewriteVersionJournalService
+from auto_oe_rewriter.rewrite_version_journal import (
+    RewriteVersionJournalService,
+)
+from auto_oe_rewriter.rewrite_version_journal.suggestion_engine import (
+    DiscontinuationSuggestionEngine,
+)
 from auto_oe_rewriter.vin_query_lexer import VinQueryLexerService
 
 
@@ -45,6 +50,9 @@ class OeRewriterRuntime:
         self.planner = PartBeamPlannerService.from_policy(self.policy)
         self.compiler = RecallQueryCompilerService.from_policy(self.policy)
         self.journal = RewriteVersionJournalService(self.db)
+        self.suggestions = DiscontinuationSuggestionEngine(
+            policy_digest=str(self.policy.get("_policy_digest", "default")),
+        )
         self._graph_cache: dict[str, OeAliasGraphService] = {}
 
     def _alias_graph_for_snapshot(self, snapshot: ActiveLexiconSnapshot) -> OeAliasGraphService:
@@ -110,6 +118,7 @@ class OeRewriterRuntime:
         as_of: str | None = None,
         relevant_oe_codes: Sequence[str] = (),
         extra_raw_logits: Sequence[float] | None = None,
+        work_order_id: str | None = None,
     ) -> dict[str, Any]:
         """Run M1 -> M3 -> M2 -> M4 -> M5 -> M6 -> M7 pipeline and persist receipt."""
         parsed = self.lexer.parse(raw_query)
@@ -138,7 +147,31 @@ class OeRewriterRuntime:
             relevant_oe_codes=relevant_oe_codes,
             extra_raw_logits=extra_raw_logits,
         )
-        receipt = self.journal.record(raw_query=raw_query, compiled=compiled)
+        suggestion = self.suggestions.build(
+            query_id=query_id,
+            parsed=parsed,
+            snapshot=snapshot,
+            decision=decision,
+            alias_results=alias_results,
+            graph=alias_graph,
+            work_order_id=work_order_id,
+        )
+        stored_suggestion, suggestion_created = self.journal.issue_suggestion(suggestion)
+        stopped_payload = tuple(item.to_dict() for item in stored_suggestion.stopped_parts)
+        suggestion_payload = tuple(item.to_dict() for item in stored_suggestion.suggestions)
+        declined_payload = tuple(item.to_dict() for item in stored_suggestion.declined)
+
+        # A replayed work order must not create a second journal receipt either.
+        receipt_key = f"receipt:{stored_suggestion.idempotency_key}" if work_order_id else None
+        receipt = self.journal.record(
+            raw_query=raw_query,
+            compiled=compiled,
+            work_order_id=work_order_id,
+            idempotency_key=receipt_key,
+            stopped_parts=stopped_payload,
+            suggestions=suggestion_payload,
+            declined=declined_payload,
+        )
         return {
             "receipt_id": receipt.receipt_id,
             "epoch": snapshot.to_header_dict(),
@@ -147,6 +180,8 @@ class OeRewriterRuntime:
             "qualification": decision.to_dict(),
             "beam_plan": plan.to_dict(),
             "compiled_tree": compiled.to_dict(),
+            "compliance_suggestion": stored_suggestion.to_dict(),
+            "suggestion_reused": not suggestion_created,
         }
 
     def close(self) -> None:
@@ -299,6 +334,58 @@ def run_degraded_scenario(db_path: str | None = None) -> dict[str, Any]:
             cleanup_dir.cleanup()
 
 
+def run_discontinuation_scenario(db_path: str | None = None) -> dict[str, Any]:
+    """Execute recall-announcement withdrawal advice for a garage work order."""
+    cleanup_dir: tempfile.TemporaryDirectory[str] | None = None
+    if db_path is None:
+        cleanup_dir = tempfile.TemporaryDirectory(prefix="oe_discontinuation_")
+        resolved_db = str(Path(cleanup_dir.name) / "discontinuation.sqlite3")
+    else:
+        resolved_db = db_path
+
+    runtime = OeRewriterRuntime(db_path=resolved_db)
+    try:
+        publish = runtime.publish_lexicon_file(
+            SAMPLE_DATA_DIR / "oe_lexicon_discontinuation_notice.json",
+            reason="discontinuation_notice",
+        )
+        query = "大众 帕萨特 2019款 EA888 06H-115-561B 机油滤芯"
+        first = runtime.rewrite_query(
+            query_id="Q-RECALL-001",
+            raw_query=query,
+            as_of="2026-04-15T00:00:00Z",
+            work_order_id="WO-2026-0612-001",
+        )
+        retry = runtime.rewrite_query(
+            query_id="Q-RECALL-001",
+            raw_query=query,
+            as_of="2026-04-15T00:00:00Z",
+            work_order_id="WO-2026-0612-001",
+        )
+        suggestion = first["compliance_suggestion"]
+        return {
+            "mode": "discontinuation",
+            "publish": publish,
+            "work_order_id": "WO-2026-0612-001",
+            "stopped_parts": suggestion["stopped_parts"],
+            "compliance_status": suggestion["status"],
+            "suggestions": suggestion["suggestions"],
+            "declined": suggestion["declined"],
+            "decision_status": first["qualification"]["status"],
+            "canonical_oe_list": first["compiled_tree"]["canonical_oe_list"],
+            "must_not_terms": [c["term"] for c in first["compiled_tree"]["must_not_clauses"]],
+            "retry_reused_suggestion": retry["suggestion_reused"],
+            "retry_same_receipt": retry["receipt_id"] == first["receipt_id"],
+            "suggestion_row_count": len(runtime.journal.list_suggestions()),
+            "receipt_row_count": len(runtime.journal.replay(limit=10)),
+            "ledger": runtime.journal.ledger_overview(),
+        }
+    finally:
+        runtime.close()
+        if cleanup_dir is not None:
+            cleanup_dir.cleanup()
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="auto_oe_rewriter",
@@ -318,6 +405,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("demo", help="Run baseline + canary + overlap guard + reconciliation demo")
     sub.add_parser("degraded", help="Run dirty/OOD/empty-hit/extreme-logit fault scenarios")
+    sub.add_parser(
+        "discontinuation",
+        help="Run recall-announcement withdrawal + compliant replacement advice scenario",
+    )
 
     p_pub = sub.add_parser("publish", help="Publish a lexicon epoch JSON file into SQLite WAL")
     p_pub.add_argument("--file", required=True, help="Path to lexicon JSON payload")
@@ -328,6 +419,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_rw.add_argument("--query-id", default="CLI-Q-001", help="Query identifier")
     p_rw.add_argument("--brand-scope", default="VAG", help="Brand scope (e.g. VAG)")
     p_rw.add_argument("--as-of", default=None, help="Optional UTC ISO-8601 evaluation timestamp")
+    p_rw.add_argument("--work-order-id", default=None, help="Repair work order id (enables retry idempotency)")
 
     p_ins = sub.add_parser("inspect", help="Inspect epochs, transitions, and journal health")
     p_ins.add_argument("--brand-scope", default=None, help="Filter by brand scope")
@@ -350,6 +442,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
+    if args.command == "discontinuation":
+        payload = run_discontinuation_scenario()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
     runtime = OeRewriterRuntime(db_path=args.db, policy_path=args.policy)
     try:
         if args.command == "publish":
@@ -369,6 +466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raw_query=args.query,
                     brand_scope=args.brand_scope,
                     as_of=args.as_of,
+                    work_order_id=args.work_order_id,
                 )
                 print(json.dumps({"ok": True, **res}, ensure_ascii=False, indent=2))
                 return 0

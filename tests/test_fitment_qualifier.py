@@ -257,6 +257,78 @@ class TestFitmentQualifier(unittest.TestCase):
         )
         self.assertEqual(decision.status, QualifierStatus.ABSTAIN_OOD)
 
+    def test_trap57_withdrawn_code_drops_but_siblings_keep_independent_evidence(self) -> None:
+        """TRAP-57: only the announced part number loses eligibility; sibling ALLOW rules survive."""
+        parsed = self.lexer.parse("大众 帕萨特 2020款 EA888 06H-115-561B 机油滤芯")
+        legacy_allow = FitmentRuleSpec(
+            rule_id="FIT-LEGACY-B-ALLOW",
+            brand="大众",
+            series="帕萨特",
+            engine="EA888",
+            year_start=2019,
+            year_end=2022,
+            part_category="OIL_FILTER",
+            oe_code="06H115561B",
+            action=FitmentAction.ALLOW,
+            priority=20,
+            base_logit=2.4,
+        )
+        q_allow = FitmentRuleSpec(
+            rule_id="FIT-Q-ALLOW",
+            brand="大众",
+            series="帕萨特",
+            engine="EA888",
+            year_start=2018,
+            year_end=2023,
+            part_category="OIL_FILTER",
+            oe_code="06J115403Q",
+            action=FitmentAction.ALLOW,
+            priority=40,
+            base_logit=2.9,
+        )
+        decision = self.qualifier.evaluate_custom_rules(
+            parsed=parsed,
+            rules=[legacy_allow, q_allow],
+            alias_results=[],
+            epoch_id="EP-STOP",
+            epoch_fingerprint="fp-stop",
+            discontinued_oe_codes=("06H115561B",),
+        )
+        self.assertEqual(decision.status, QualifierStatus.QUALIFIED)
+        self.assertEqual(decision.discontinued_oe_codes, ("06H115561B",))
+        self.assertEqual(
+            [cand.oe_code for cand in decision.allowed_candidates],
+            ["06J115403Q"],
+        )
+
+    def test_trap57_only_withdrawn_rule_matches_marks_fitment_unavailable(self) -> None:
+        """TRAP-57: when every matched ALLOW rule targets a withdrawn part, say so explicitly."""
+        parsed = self.lexer.parse("大众 帕萨特 2020款 EA888 06H-115-561B 机油滤芯")
+        rule = FitmentRuleSpec(
+            rule_id="FIT-LEGACY-B-ALLOW",
+            brand="大众",
+            series="帕萨特",
+            engine="EA888",
+            year_start=2019,
+            year_end=2022,
+            part_category="OIL_FILTER",
+            oe_code="06H115561B",
+            action=FitmentAction.ALLOW,
+            priority=20,
+            base_logit=2.4,
+        )
+        decision = self.qualifier.evaluate_custom_rules(
+            parsed=parsed,
+            rules=[rule],
+            alias_results=[],
+            epoch_id="EP-STOP-ONLY",
+            epoch_fingerprint="fp-stop-only",
+            discontinued_oe_codes=("06H115561B",),
+        )
+        self.assertEqual(decision.status, QualifierStatus.DENIED_BY_RULE)
+        self.assertEqual(decision.abstain_reason, "all_matching_oe_announced_discontinued")
+        self.assertEqual(decision.discontinued_oe_codes, ("06H115561B",))
+
 
 if __name__ == "__main__":
     unittest.main()

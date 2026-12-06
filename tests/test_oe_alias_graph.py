@@ -133,6 +133,22 @@ class TestOeAliasGraph(unittest.TestCase):
         self.assertTrue(all(item.resolved for item in results))
         self.assertEqual(results[0].canonical_oe, results[1].canonical_oe)
 
+    def test_hop_distance_between_siblings_and_self(self) -> None:
+        nodes = [
+            {"oe_code": "06H115561", "tier": "LEGACY", "revision_date": "2018-03-10", "part_category": "OIL_FILTER"},
+            {"oe_code": "06H115561B", "tier": "OES", "revision_date": "2020-06-15", "part_category": "OIL_FILTER"},
+            {"oe_code": "06J115403C", "tier": "OES", "revision_date": "2021-11-20", "part_category": "OIL_FILTER"},
+        ]
+        edges = [
+            {"source_oe": "06H115561", "target_oe": "06H115561B", "relation": "SUPERSEDED_BY", "confidence": 0.96},
+            {"source_oe": "06H115561B", "target_oe": "06J115403C", "relation": "INTERCHANGE", "confidence": 0.94},
+        ]
+        svc = OeAliasGraphService(_make_snapshot(nodes=nodes, edges=edges))
+        self.assertEqual(svc.hop_distance_between("06H115561", "06H115561B"), 1)
+        self.assertEqual(svc.hop_distance_between("06H115561", "06J115403C"), 2)
+        self.assertEqual(svc.hop_distance_between("06H115561B", "06H115561B"), 0)
+        self.assertEqual(svc.hop_distance_between("06H115561", "06J115403Q"), -1)
+
 
 if __name__ == "__main__":
     unittest.main()

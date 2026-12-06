@@ -7,6 +7,7 @@ import math
 from typing import Sequence
 
 from auto_oe_rewriter.fitment_qualifier.contracts import FitmentDecision
+from auto_oe_rewriter.core import compute_canonical_digest
 from auto_oe_rewriter.part_beam_planner.contracts import BeamPlanResult
 from auto_oe_rewriter.recall_query_compiler.contracts import (
     CacheTelemetry,
@@ -114,7 +115,9 @@ class RecallQueryCompilerEngine:
 
     def __init__(self, config: CompilerConfig) -> None:
         self.config = config
-        self._cache: OrderedDict[tuple[str, str, str, str, str], CompiledRewriteTree] = OrderedDict()
+        self._cache: OrderedDict[
+            tuple[str, str, str, str, str, tuple[float, ...]], CompiledRewriteTree
+        ] = OrderedDict()
         self._scope_fingerprints: dict[tuple[str, str], str] = {}
         self._total_hits = 0
         self._total_misses = 0
@@ -186,8 +189,17 @@ class RecallQueryCompilerEngine:
         scope = brand_scope.strip().upper()
         self._sweep_stale_scope_entries(scope, channel, epoch_fingerprint)
 
-        cache_tuple = (normalized_query, scope, channel, epoch_fingerprint, policy_digest)
+        # A follow-up weight update for the same query must not be served by an
+        # earlier ranking snapshot (TRAP-58): extra logits take part in the key.
+        logits_key = (
+            tuple(round(float(value), 9) for value in extra_raw_logits)
+            if extra_raw_logits
+            else ()
+        )
+        cache_tuple = (normalized_query, scope, channel, epoch_fingerprint, policy_digest, logits_key)
         cache_key_str = f"{scope}:{channel}:{epoch_fingerprint[:8]}:{policy_digest[:8]}:{normalized_query}"
+        if logits_key:
+            cache_key_str += f":logits={len(logits_key)}:{compute_canonical_digest(logits_key, length=8)}"
 
         cached = self._cache.get(cache_tuple)
         if cached is not None:
@@ -271,9 +283,14 @@ class RecallQueryCompilerEngine:
                 )
             )
 
+        # Announced-withdrawn part numbers are excluded from recall just like
+        # rule-denied codes, so a stale alias cannot resurface them.
+        excluded_codes = tuple(
+            sorted(set(decision.denied_oe_codes) | set(decision.discontinued_oe_codes))
+        )
         must_not_clauses = tuple(
-            RewriteClause(clause_type="MUST_NOT", field="oe_code", term=denied_oe, boost=1.0)
-            for denied_oe in decision.denied_oe_codes
+            RewriteClause(clause_type="MUST_NOT", field="oe_code", term=excluded_oe, boost=1.0)
+            for excluded_oe in excluded_codes
         )
 
         canonical_oe_tuple = tuple(ordered_oes)

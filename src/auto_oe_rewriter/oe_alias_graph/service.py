@@ -65,6 +65,10 @@ class OeAliasGraphService:
             self.verify_epoch_fingerprint(expected_epoch_fingerprint)
         return [self._engine.resolve_oe(code) for code in oe_codes]
 
+    def hop_distance_between(self, start_oe: str, target_oe: str) -> int:
+        """Shortest alias-path length between two part numbers (-1 when unreachable)."""
+        return self._engine.hop_distance_between(start_oe, target_oe)
+
     def list_clusters(self) -> tuple[EquivalenceCluster, ...]:
         return self._engine.list_clusters()
 

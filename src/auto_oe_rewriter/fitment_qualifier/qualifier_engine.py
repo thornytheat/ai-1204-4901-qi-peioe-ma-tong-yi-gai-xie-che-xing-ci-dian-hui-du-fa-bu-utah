@@ -91,6 +91,9 @@ def _rule_matches_query(rule: FitmentRuleSpec, parsed: ParsedVehicleQuery) -> bo
     return True
 
 
+def rule_matches_query(rule: FitmentRuleSpec, parsed: ParsedVehicleQuery) -> bool:
+    """Public wrapper used by the compliance suggestion engine."""
+    return _rule_matches_query(rule, parsed)
 def _arbitration_key(rule: FitmentRuleSpec, deny_wins: bool) -> tuple[int, int, int, str]:
     """Deterministic precedence key: narrower specificity > higher priority > DENY on ties > rule_id (TRAP-19)."""
     if deny_wins:
@@ -119,8 +122,16 @@ class FitmentQualifierEngine:
         alias_results: tuple[AliasResolutionResult, ...],
         epoch_id: str,
         epoch_fingerprint: str,
+        discontinued_oe_codes: tuple[str, ...] = (),
     ) -> FitmentDecision:
-        """Arbitrate matched fitment rules and calibrate confidence with OOD abstention."""
+        """Arbitrate matched fitment rules and calibrate confidence with OOD abstention.
+
+        Removed codes are dropped in a *per-code* manner (TRAP-57): only the
+        withdrawn part numbers lose eligibility, while their equivalence-class
+        siblings keep whatever independent fitment evidence they hold in this epoch.
+        """
+        discontinued_set = {code.strip().upper().replace("-", "") for code in discontinued_oe_codes if code}
+
         if not parsed.tokens:
             return FitmentDecision(
                 status=QualifierStatus.ABSTAIN_EMPTY,
@@ -133,15 +144,34 @@ class FitmentQualifierEngine:
                 calibrated_confidence=0.0,
                 ood_score=1.0,
                 abstain_reason="empty_or_noise_only_query",
+                discontinued_oe_codes=(),
             )
 
-        matched_rules = [rule for rule in rules if _rule_matches_query(rule, parsed)]
+        all_matched_rules = [rule for rule in rules if _rule_matches_query(rule, parsed)]
+        matched_rules = [rule for rule in all_matched_rules if rule.oe_code not in discontinued_set]
+        discontinued_rule_count = sum(
+            1
+            for rule in all_matched_rules
+            if rule.oe_code in discontinued_set and rule.action is FitmentAction.ALLOW
+        )
         canonical_map: dict[str, str] = {}
         for res in alias_results:
             if res.resolved:
                 for syn in res.synonyms:
                     canonical_map[syn] = res.canonical_oe
                 canonical_map[res.queried_oe] = res.canonical_oe
+
+        # Only report withdrawn parts this query actually touches (directly or
+        # through its equivalence class); a store-wide notice list must not be
+        # attributed to an unrelated query (TRAP-57).
+        touched_codes = set(parsed.oe_codes)
+        touched_codes.update(rule.oe_code for rule in all_matched_rules)
+        for res in alias_results:
+            touched_codes.add(res.queried_oe)
+            if res.resolved:
+                touched_codes.add(res.canonical_oe)
+                touched_codes.update(res.synonyms)
+        discontinued = tuple(sorted(discontinued_set & touched_codes))
 
         ood_score = compute_ood_score(parsed, alias_results, len(matched_rules))
 
@@ -203,11 +233,17 @@ class FitmentQualifierEngine:
                 )
             )
 
-        # Also incorporate direct resolved OE codes from query if not explicitly denied.
+        # Also incorporate direct resolved OE codes from query if they retain independent eligibility.
+        # TRAP-57: a withdrawn part number is dropped, but a sibling alias keeps its own evidence.
         denied_set = set(denied_oes)
         seen_allowed = {cand.oe_code for cand in allowed} | {cand.canonical_oe for cand in allowed}
         for res in alias_results:
-            if res.resolved and res.queried_oe not in denied_set and res.canonical_oe not in denied_set:
+            if (
+                res.resolved
+                and res.queried_oe not in denied_set
+                and res.queried_oe not in discontinued_set
+                and res.canonical_oe not in discontinued_set
+            ):
                 if res.canonical_oe not in seen_allowed:
                     direct_logit = 2.2 if (parsed.brand or parsed.engine) else 1.1
                     raw_p, cal_p = calibrate_logit_confidence(
@@ -235,6 +271,7 @@ class FitmentQualifierEngine:
 
         top_raw = allowed[0].raw_confidence if allowed else 0.0
         top_cal = allowed[0].calibrated_confidence if allowed else 0.0
+        discontinued_tuple = discontinued
 
         # OOD / uncalibrated confidence abstention gate (TRAP-44).
         if ood_score >= self.config.ood_score_threshold:
@@ -249,6 +286,25 @@ class FitmentQualifierEngine:
                 calibrated_confidence=top_cal,
                 ood_score=ood_score,
                 abstain_reason=f"ood_score_exceeded({ood_score}>={self.config.ood_score_threshold})",
+                discontinued_oe_codes=discontinued_tuple,
+            )
+
+        if not allowed and discontinued_rule_count > 0:
+            # The only ALLOW rules that matched belonged to announced-withdrawn
+            # part numbers. The M7 suggestion layer still resolves replacements
+            # from the alias graph, so this is a normal "advise instead" outcome.
+            return FitmentDecision(
+                status=QualifierStatus.DENIED_BY_RULE,
+                epoch_id=epoch_id,
+                epoch_fingerprint=epoch_fingerprint,
+                allowed_candidates=(),
+                denied_oe_codes=tuple(sorted(denied_set)),
+                conflicts=tuple(conflicts),
+                raw_confidence=0.0,
+                calibrated_confidence=0.0,
+                ood_score=ood_score,
+                abstain_reason="all_matching_oe_announced_discontinued",
+                discontinued_oe_codes=discontinued_tuple,
             )
 
         if not allowed and denied_set:
@@ -263,6 +319,7 @@ class FitmentQualifierEngine:
                 calibrated_confidence=0.0,
                 ood_score=ood_score,
                 abstain_reason="all_matching_oe_denied",
+                discontinued_oe_codes=discontinued_tuple,
             )
 
         if not allowed or top_cal < self.config.abstain_confidence_threshold:
@@ -277,6 +334,7 @@ class FitmentQualifierEngine:
                 calibrated_confidence=top_cal,
                 ood_score=ood_score,
                 abstain_reason=f"calibrated_confidence_below_threshold({top_cal}<{self.config.abstain_confidence_threshold})",
+                discontinued_oe_codes=discontinued_tuple,
             )
 
         return FitmentDecision(
@@ -290,4 +348,5 @@ class FitmentQualifierEngine:
             calibrated_confidence=top_cal,
             ood_score=ood_score,
             abstain_reason=None,
+            discontinued_oe_codes=discontinued_tuple,
         )

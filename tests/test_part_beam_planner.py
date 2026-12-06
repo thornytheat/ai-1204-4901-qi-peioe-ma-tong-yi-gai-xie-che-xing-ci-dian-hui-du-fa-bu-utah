@@ -155,6 +155,59 @@ class TestPartBeamPlanner(unittest.TestCase):
         self.assertEqual(summary["candidate_count"], 0)
         self.assertEqual(summary["top_rewrite"], "")
 
+    def test_trap57_stopped_oe_codes_are_excluded_from_synonym_expansion(self) -> None:
+        """TRAP-57: an announced-withdrawn alias must not return through the synonym step."""
+        parsed = self.lexer.parse("大众 帕萨特 2020款 EA888 06H-115-561B 机油滤芯")
+        decision = FitmentDecision(
+            status=QualifierStatus.QUALIFIED,
+            epoch_id="EP-STOP",
+            epoch_fingerprint="fp-stop",
+            allowed_candidates=(
+                QualifiedOeCandidate(
+                    oe_code="06H115561B",
+                    canonical_oe="06H115561B",
+                    winning_rule_id="FIT-B-ALLOW",
+                    specificity=9,
+                    priority=30,
+                    raw_confidence=0.9,
+                    calibrated_confidence=0.75,
+                ),
+                QualifiedOeCandidate(
+                    oe_code="06J115403Q",
+                    canonical_oe="06J115403Q",
+                    winning_rule_id="FIT-Q-ALLOW",
+                    specificity=9,
+                    priority=40,
+                    raw_confidence=0.95,
+                    calibrated_confidence=0.82,
+                ),
+            ),
+            denied_oe_codes=(),
+            discontinued_oe_codes=("06H115561", "06J115403C"),
+            conflicts=(),
+            raw_confidence=0.95,
+            calibrated_confidence=0.82,
+            ood_score=0.0,
+            abstain_reason=None,
+        )
+        alias = AliasResolutionResult(
+            queried_oe="06H115561B",
+            canonical_oe="06J115403Q",
+            cluster_id="CLU-06J115403Q",
+            synonyms=("06H115561", "06H115561B", "06J115403C", "06J115403Q"),
+            part_category="OIL_FILTER",
+            resolved=True,
+            hop_distance=2,
+            epoch_id="EP-STOP",
+            epoch_fingerprint="fp-stop",
+        )
+        plan = self.planner.plan_rewrites(parsed=parsed, alias_results=[alias], decision=decision)
+        self.assertFalse(plan.abstained)
+        for cand in plan.candidates:
+            for blocked in ("06H115561", "06J115403C"):
+                self.assertNotIn(blocked, cand.tokens)
+                self.assertNotIn(blocked, cand.oe_codes)
+
 
 if __name__ == "__main__":
     unittest.main()

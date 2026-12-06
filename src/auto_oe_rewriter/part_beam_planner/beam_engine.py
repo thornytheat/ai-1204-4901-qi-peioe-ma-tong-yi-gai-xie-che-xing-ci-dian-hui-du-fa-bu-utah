@@ -63,13 +63,16 @@ class PartBeamPlannerEngine:
     ) -> list[list[ExpansionOption]]:
         steps: list[list[ExpansionOption]] = []
         denied_set = set(decision.denied_oe_codes)
+        # TRAP-57: announced-withdrawn part numbers must never re-enter the lattice
+        # through the equivalence-class synonym expansion of a surviving sibling.
+        blocked_set = denied_set | set(decision.discontinued_oe_codes)
 
         # Step 1: Canonical OE anchors from qualified fitment candidates.
         oe_options: list[ExpansionOption] = []
         seen_oe: set[str] = set()
         for cand in decision.allowed_candidates:
             prob = max(0.05, min(0.99, cand.calibrated_confidence))
-            if cand.canonical_oe not in seen_oe and cand.canonical_oe not in denied_set:
+            if cand.canonical_oe not in seen_oe and cand.canonical_oe not in blocked_set:
                 oe_options.append(
                     ExpansionOption(
                         token=cand.canonical_oe,
@@ -80,7 +83,7 @@ class PartBeamPlannerEngine:
                     )
                 )
                 seen_oe.add(cand.canonical_oe)
-            if cand.oe_code != cand.canonical_oe and cand.oe_code not in seen_oe and cand.oe_code not in denied_set:
+            if cand.oe_code != cand.canonical_oe and cand.oe_code not in seen_oe and cand.oe_code not in blocked_set:
                 oe_options.append(
                     ExpansionOption(
                         token=cand.oe_code,
@@ -170,13 +173,13 @@ class PartBeamPlannerEngine:
         if vehicle_options:
             steps.append(vehicle_options)
 
-        # Step 4: Interchange sibling OE expansion (strictly excluding denied codes).
+        # Step 4: Interchange sibling OE expansion (strictly excluding denied and withdrawn codes).
         syn_options: list[ExpansionOption] = []
         for res in alias_results:
             if not res.resolved:
                 continue
             for syn in res.synonyms:
-                if syn in denied_set:
+                if syn in blocked_set:
                     continue
                 syn_options.append(
                     ExpansionOption(

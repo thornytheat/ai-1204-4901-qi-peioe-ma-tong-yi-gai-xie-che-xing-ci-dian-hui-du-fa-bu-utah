@@ -15,6 +15,7 @@ from auto_oe_rewriter.cli import (
     main as cli_main,
     run_degraded_scenario,
     run_demo_scenario,
+    run_discontinuation_scenario,
 )
 
 
@@ -195,6 +196,41 @@ class TestE2eOeRewriter(unittest.TestCase):
             self.assertEqual(s_400_pub, 400)
         finally:
             app.close()
+
+    def test_e2e_discontinuation_notice_advises_replacements_and_dedupes_retry(self) -> None:
+        result = run_discontinuation_scenario()
+        self.assertEqual(result["mode"], "discontinuation")
+        self.assertTrue(result["publish"]["epoch"]["epoch_id"].startswith("EPOCH-VAG-2026Q2"))
+        self.assertEqual(
+            [item["oe_code"] for item in result["stopped_parts"]],
+            ["06H115561", "06H115561B"],
+        )
+        for basis in result["stopped_parts"]:
+            self.assertEqual(basis["notice_id"], "VW-ANN-2026-014")
+        self.assertEqual(result["compliance_status"], "SUGGESTED")
+        suggested = [item["oe_code"] for item in result["suggestions"]]
+        self.assertEqual(suggested, ["06J115403Q", "06H115561D"])
+        self.assertNotIn("06H115561", suggested)
+        self.assertNotIn("06H115561B", suggested)
+        declined = {item["oe_code"]: item["reason_code"] for item in result["declined"]}
+        self.assertEqual(declined.get("06J115403C"), "FITMENT_ONLY_VIA_STOPPED_PART")
+        self.assertEqual(declined.get("06H115561"), "ANNOUNCED_DISCONTINUED")
+        self.assertNotIn("06H115561", result["canonical_oe_list"])
+        self.assertNotIn("06H115561B", result["canonical_oe_list"])
+        self.assertEqual(set(result["must_not_terms"]), {"06H115561", "06H115561B"})
+        # Retrying the same work order must not mint a second advice record.
+        self.assertTrue(result["retry_reused_suggestion"])
+        self.assertTrue(result["retry_same_receipt"])
+        self.assertEqual(result["suggestion_row_count"], 1)
+        self.assertEqual(result["receipt_row_count"], 1)
+
+    def test_cli_discontinuation_emits_valid_json(self) -> None:
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            code = cli_main(["discontinuation"])
+        self.assertEqual(code, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["mode"], "discontinuation")
 
 
 if __name__ == "__main__":
